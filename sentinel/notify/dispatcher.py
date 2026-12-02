@@ -47,6 +47,7 @@ class NotificationDispatcher:
     def __init__(self, notifiers: list[Notifier]) -> None:
         self._notifiers = notifiers
         self._tasks: dict[asyncio.Task[None], bool] = {}
+        self._resume_delivery_done: dict[int, asyncio.Event] = {}
         # Keep track of active failures per channel
         # Format: {channel_name: last_failed_snapshot_id}, where the snapshot id
         # is None for alert types that never carry one (e.g. stall/text alerts).
@@ -163,18 +164,56 @@ class NotificationDispatcher:
             self._fire_and_forget(self._with_retry(_call, channel_name))
 
     def dispatch_resume_confirmed(self, text: str, origin_chat_ids: frozenset[str]) -> None:
-        """Broadcast a confirmed action without duplicating direct Telegram replies."""
+        """Broadcast confirmation before publishing the following live card."""
         for notifier in self._notifiers:
             channel_name = type(notifier).__name__.replace("Notifier", "")
+            done = asyncio.Event()
+            self._resume_delivery_done[id(notifier)] = done
 
-            async def _call(n: Notifier = notifier) -> None:
-                send_resume = getattr(n, "send_resume_confirmed", None)
-                if send_resume is not None:
-                    await send_resume(text, origin_chat_ids)
-                else:
+            async def _deliver(n: Notifier = notifier, event: asyncio.Event = done,
+                               channel: str = channel_name) -> None:
+                async def _call() -> None:
+                    send_resume = getattr(n, "send_resume_confirmed", None)
+                    if send_resume is not None:
+                        await send_resume(text, origin_chat_ids)
+                    else:
+                        await n.send_text(text)
+                try:
+                    await self._with_retry(_call, channel)
+                finally:
+                    event.set()
+
+            self._fire_and_forget(_deliver())
+
+    def dispatch_error_cleared(
+        self, text: str, status: Any, *, jpeg: bytes | None = None, caption: str | None = None,
+    ) -> None:
+        """Send the recovery notice, then a new live card, to every destination."""
+        for notifier in self._notifiers:
+            channel_name = type(notifier).__name__.replace("Notifier", "")
+            prior_resume = self._resume_delivery_done.get(id(notifier))
+
+            async def _deliver(
+                n: Notifier = notifier, channel: str = channel_name,
+                prior: asyncio.Event | None = prior_resume,
+            ) -> None:
+                if prior is not None:
+                    try:
+                        await asyncio.wait_for(prior.wait(), timeout=95.0)
+                    except TimeoutError:
+                        logger.warning("Resume notice timed out before error recovery")
+
+                async def _notice() -> None:
                     await n.send_text(text)
 
-            self._fire_and_forget(self._with_retry(_call, channel_name))
+                await self._with_retry(_notice, channel)
+                send_progress = getattr(n, "send_print_progress", None)
+                if send_progress is not None:
+                    await send_progress(
+                        status, jpeg=jpeg, caption=caption, force=True, new_card=True,
+                    )
+
+            self._fire_and_forget(_deliver())
 
     def dispatch_print_started(self, filename: str | None, jpeg: bytes | None = None) -> None:
         for n in self._notifiers:
@@ -198,16 +237,25 @@ class NotificationDispatcher:
         for notifier in self._notifiers:
             send_progress = getattr(notifier, "send_print_progress", None)
             if send_progress is not None:
-                self._fire_and_forget(
-                    send_progress(
-                        status,
-                        jpeg=jpeg,
-                        caption=caption,
-                        force=force,
+                prior_resume = self._resume_delivery_done.get(id(notifier)) if new_card else None
+
+                async def _send_progress(
+                    send: Callable[..., Coroutine[Any, Any, None]] = send_progress,
+                    prior: asyncio.Event | None = prior_resume,
+                ) -> None:
+                    if prior is not None:
+                        # The notifier has a bounded retry window. A failed text
+                        # must not prevent the status card from being delivered.
+                        try:
+                            await asyncio.wait_for(prior.wait(), timeout=95.0)
+                        except TimeoutError:
+                            logger.warning("Resume confirmation timed out; sending live card")
+                    await send(
+                        status, jpeg=jpeg, caption=caption, force=force,
                         **({"new_card": True} if new_card else {}),
-                    ),
-                    critical=False,
-                )
+                    )
+
+                self._fire_and_forget(_send_progress(), critical=False)
 
     def reset_print_progress(self) -> None:
         """Reset progress state on notifiers that support it."""

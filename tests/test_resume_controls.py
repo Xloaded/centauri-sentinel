@@ -257,7 +257,7 @@ async def test_external_resume_notification_requires_state_received_after_pause(
     watcher._paused_since = datetime.now(UTC) - timedelta(seconds=30)
     observed = status("printing", received=time.monotonic() - (0 if fresh else 60))
     await watcher._update_state(observed)
-    assert dispatcher.dispatch_text.call_count == expected_count
+    assert dispatcher.dispatch_resume_confirmed.call_count == expected_count
     await watcher.resume_control.close()
 
 

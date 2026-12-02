@@ -342,6 +342,8 @@ class PrinterClient:
         self._state_lock = asyncio.Lock()
         self._last_update_time: float = 0.0
         self._last_print_status_time = 0.0
+        self._received_exception_codes: set[int] = set()
+        self._pending_exception_events: list[tuple[float, int]] = []
         self._terminal_status: PrinterStatus | None = None
         self.malformed_messages_count: int = 0
         self._stop_pending: bool = False
@@ -353,9 +355,39 @@ class PrinterClient:
 
     def _record_print_status(self, content: dict[str, Any]) -> None:
         """Only explicit state packets can confirm a control action."""
+        machine_status = content.get("machine_status")
+        if isinstance(machine_status, dict):
+            codes = machine_status.get("exception_status")
+            if isinstance(codes, list):
+                current = set()
+                for value in codes:
+                    try:
+                        current.add(int(value))
+                    except (ValueError, TypeError):
+                        continue
+                now = time.monotonic()
+                self._pending_exception_events.extend(
+                    (now, code) for code in sorted(current - self._received_exception_codes)
+                )
+                self._pending_exception_events = self._pending_exception_events[-128:]
+                self._received_exception_codes = current
         print_status = content.get("print_status")
         if isinstance(print_status, dict) and "state" in print_status:
             self._last_print_status_time = time.monotonic()
+
+    def drain_exception_events(self) -> set[int]:
+        """Consume recent MQTT error transitions for the watcher only.
+
+        Status requests from web pages or control confirmations never consume
+        these events. Both producer and consumer run on the same event loop.
+        """
+        now = time.monotonic()
+        codes = {
+            code for received, code in self._pending_exception_events
+            if now - received <= 120.0
+        }
+        self._pending_exception_events.clear()
+        return codes
 
     def _next_request_id(self) -> int:
         """Return the next command id (monotonic, for ack matching)."""
@@ -470,6 +502,8 @@ class PrinterClient:
                 await self._listener_task
             self._listener_task = None
         self._serial_number = None
+        self._received_exception_codes.clear()
+        self._pending_exception_events.clear()
         self._accumulated_data = {}
         self._last_update_time = 0.0
         # A pending stop is an intent aimed at whatever printer we were just
