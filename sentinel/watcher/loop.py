@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import copy
 import dataclasses
+import inspect
 import logging
 import time
 import uuid
@@ -103,6 +104,8 @@ class WatcherLoop:
         self._last_progress_status_time = 0.0
         self._resume_progress_pending = False
         self._active_exception_codes: set[int] = set()
+        self._cleared_exception_codes: set[int] = set()
+        self._recovery_status_active = False
         self._snooze_task: asyncio.Task[None] | None = None
         self._tick_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
@@ -423,11 +426,14 @@ class WatcherLoop:
                 resume_cooldown_s = 5.0
 
             now_mono = time.monotonic()
+            recovery_pending = bool(self._cleared_exception_codes) and not printer_status.stale
             progress_status_allowed = (
+                (recovery_pending or self._recovery_status_active) and not printer_status.stale
+            ) or (
                 printer_status.printing
                 and self._alerted_new_print
                 and bool(printer_status.filename)
-                and getattr(printer_status, "total_layers", 0) > 0
+                and (self._resume_progress_pending or getattr(printer_status, "total_layers", 0) > 0)
                 and self.state
                 in (
                     WatcherState.WARMUP,
@@ -438,7 +444,7 @@ class WatcherLoop:
             )
 
             if progress_status_allowed:
-                if self._resume_progress_pending or now_mono - self._last_progress_status_time >= 60:
+                if recovery_pending or self._resume_progress_pending or now_mono - self._last_progress_status_time >= 60:
                     progress_jpeg = await self._safe_grab_jpeg()
 
                     detection_enabled = await self._db.get_setting(
@@ -467,13 +473,26 @@ class WatcherLoop:
                         snooze_until=snooze_until,
                     )
 
-                    extra = {"force": True, "new_card": True} if self._resume_progress_pending else {}
-                    self._dispatcher.dispatch_print_progress(
-                        printer_status,
-                        jpeg=progress_jpeg,
-                        caption=progress_caption,
-                        **extra,
-                    )
+                    if recovery_pending:
+                        self._recovery_status_active = True
+                        lines = ["✅ Printer Error Cleared — reported by printer."]
+                        lines.extend(
+                            f"✅ {exception_name(code)} ({code})"
+                            for code in sorted(self._cleared_exception_codes)
+                        )
+                        self._dispatcher.dispatch_error_cleared(
+                            "\n".join(lines), printer_status,
+                            jpeg=progress_jpeg, caption=progress_caption,
+                        )
+                        self._cleared_exception_codes.clear()
+                    else:
+                        extra = {"force": True, "new_card": True} if self._resume_progress_pending else {}
+                        self._dispatcher.dispatch_print_progress(
+                            printer_status,
+                            jpeg=progress_jpeg,
+                            caption=progress_caption,
+                            **extra,
+                        )
                     self._resume_progress_pending = False
                     self._last_progress_status_time = now_mono
 
@@ -510,14 +529,24 @@ class WatcherLoop:
             logger.info("Confirmed resume dispatched to configured notification destinations")
         if not getattr(status, "stale", False):
             current_exceptions = set(getattr(status, "exception_codes", []))
-            new_exceptions = current_exceptions - self._active_exception_codes
+            drain_events = getattr(self._printer, "drain_exception_events", None)
+            received_events = (
+                drain_events()
+                if callable(drain_events) and not inspect.iscoroutinefunction(drain_events)
+                else set()
+            )
+            if not isinstance(received_events, set):
+                received_events = set()
+            new_exceptions = received_events | (current_exceptions - self._active_exception_codes)
 
             for code in sorted(new_exceptions):
                 self._dispatcher.dispatch_text(
                     f"⚠️ Printer Error\n⚠️ {exception_name(code)} ({code})"
                 )
 
-            self._active_exception_codes = current_exceptions
+            self._cleared_exception_codes.update(self._active_exception_codes - current_exceptions)
+            # Keep short-lived queued errors until the next fresh status can clear them.
+            self._active_exception_codes = current_exceptions | received_events
 
         if getattr(status, "stale", False):
             if self.state not in (WatcherState.STALLED, WatcherState.OFFLINE, WatcherState.IDLE):
@@ -569,6 +598,7 @@ class WatcherLoop:
                     )
 
                 self._current_job_id = None
+                self._recovery_status_active = False
 
             self._print_start = None
             self._prev_print_state = None
@@ -579,8 +609,10 @@ class WatcherLoop:
             self._alerted_new_print = False
             self._pause_failure_alerted = False
             self._ml_failure_alerted = False
-            self._dispatcher.reset_print_progress()
-            self._last_progress_status_time = 0.0
+            if not self._recovery_status_active:
+                self._dispatcher.reset_print_progress()
+                self._last_progress_status_time = 0.0
+            self._resume_progress_pending = False
             return
 
         if self._print_start is None:
@@ -588,6 +620,7 @@ class WatcherLoop:
 
         if not self._alerted_new_print and status.filename:
             self._alerted_new_print = True
+            self._recovery_status_active = False
             await self._check_and_send_state_reminders()
             if getattr(self._settings, "notify_on_print_start", False):
                 jpeg = await self._safe_grab_jpeg()
@@ -697,6 +730,24 @@ class WatcherLoop:
                 self.last_printed_status = copy.copy(status)
             return
 
+        # Confirm recovery independently of detection warmup. Early-job pauses
+        # must produce the same resume notice and new live card as later pauses.
+        if (
+            self.state == WatcherState.PAUSED
+            and status.print_state == "printing"
+            and self._paused_since is not None
+        ):
+            pause_age = (datetime.now(tz=UTC) - self._paused_since).total_seconds()
+            received_after_pause = (
+                status.received_at_monotonic > time.monotonic() - pause_age
+            )
+            if pause_age > 5.0 and received_after_pause and not self.resume_control.covers(status):
+                self._resume_progress_pending = True
+                self._dispatcher.dispatch_resume_confirmed(
+                    "Print resumed — confirmed by printer.", frozenset()
+                )
+                logger.info("External resume confirmed; publishing new live status card")
+
         if elapsed < warmup:
             self.state = WatcherState.WARMUP
             self._confirm_count = 0
@@ -712,14 +763,6 @@ class WatcherLoop:
                     self._paused_since is not None
                     and (datetime.now(tz=UTC) - self._paused_since).total_seconds() > 5.0
                 ):
-                    pause_age = (datetime.now(tz=UTC) - self._paused_since).total_seconds()
-                    received_after_pause = (
-                        status.received_at_monotonic > time.monotonic() - pause_age
-                    )
-                    if received_after_pause and not self.resume_control.covers(status):
-                        self._resume_progress_pending = True
-                        self._dispatcher.dispatch_text("Print resumed — confirmed by printer.")
-                    logger.info("Printer resumed externally — transitioning ARMED")
                     self.state = WatcherState.ARMED
             elif self.state != WatcherState.PAUSED:
                 self.state = WatcherState.ARMED

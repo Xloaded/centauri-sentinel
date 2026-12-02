@@ -2651,3 +2651,123 @@ async def test_confirmed_resume_immediately_publishes_new_live_status_card():
     watcher._dispatcher.dispatch_print_progress.reset_mock()
     await watcher.tick()
     watcher._dispatcher.dispatch_print_progress.assert_not_called()
+
+
+async def test_transient_runout_dispatches_reason_after_error_cleared():
+    dispatcher = _make_dispatcher()
+    watcher, printer, *_ = await _make_watcher(
+        printer_status=_idle_status(), dispatcher=dispatcher,
+    )
+    printer.drain_exception_events = MagicMock(side_effect=[{1211}, set()])
+    await watcher.tick()
+    await watcher.tick()
+    dispatcher.dispatch_text.assert_called_once_with(
+        "⚠️ Printer Error\n⚠️ Canvas Filament Runout (1211)"
+    )
+
+
+async def test_same_active_and_queued_exception_sends_one_reason():
+    dispatcher = _make_dispatcher()
+    status = _idle_status()
+    status.exception_codes = [1263]
+    watcher, printer, *_ = await _make_watcher(printer_status=status, dispatcher=dispatcher)
+    printer.drain_exception_events = MagicMock(side_effect=[{1263}, set()])
+    await watcher.tick()
+    await watcher.tick()
+    dispatcher.dispatch_text.assert_called_once_with(
+        "⚠️ Printer Error\n⚠️ Canvas: Filament Tangling (1263)"
+    )
+
+
+async def test_early_resume_posts_confirmation_and_new_card_without_layer_metadata():
+    import time
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+
+    observed = replace(_warmup_status(), total_layers=0,
+                       received_at_monotonic=time.monotonic())
+    watcher, printer, *_ = await _make_watcher(printer_status=observed)
+    await watcher._db.set_setting("detection_warmup_seconds", "300")
+    await watcher.tick()
+    watcher.state = WatcherState.PAUSED
+    watcher._paused_since = datetime.now(UTC) - timedelta(seconds=30)
+    watcher._prev_print_state = 'paused'
+    watcher._dispatcher.reset_mock()
+    await watcher.tick()
+    watcher._dispatcher.dispatch_resume_confirmed.assert_called_once_with(
+        'Print resumed — confirmed by printer.', frozenset()
+    )
+    assert watcher.state == WatcherState.WARMUP
+    call = watcher._dispatcher.dispatch_print_progress.call_args
+    assert call.kwargs['new_card'] is True
+    assert call.kwargs['force'] is True
+    await watcher.tick()
+    watcher._dispatcher.dispatch_resume_confirmed.assert_called_once()
+    watcher._dispatcher.dispatch_print_progress.assert_called_once()
+
+
+async def test_error_clear_creates_recovery_card_while_idle_and_only_once():
+    dispatcher = _make_dispatcher()
+    error = _idle_status()
+    error.exception_codes = [1265, 1211]
+    partial = _idle_status()
+    partial.exception_codes = [1211]
+    clear = _idle_status()
+    watcher, printer, *_ = await _make_watcher(printer_status=error, dispatcher=dispatcher)
+    printer.status = AsyncMock(side_effect=[error, partial, partial, clear, clear])
+    for _ in range(5):
+        await watcher.tick()
+    assert dispatcher.dispatch_error_cleared.call_count == 2
+    first = dispatcher.dispatch_error_cleared.call_args_list[0]
+    assert '(1265)' in first.args[0]
+    assert '(1211)' not in first.args[0]
+    assert 'Canvas Filament Runout (1211)' in first.kwargs['caption']
+    assert first.args[1].exception_codes == [1211]
+    assert '(1211)' in dispatcher.dispatch_error_cleared.call_args_list[1].args[0]
+    dispatcher.dispatch_print_progress.assert_not_called()
+
+
+async def test_stale_status_does_not_clear_printer_error():
+    dispatcher = _make_dispatcher()
+    error = _idle_status()
+    error.exception_codes = [1265]
+    stale = _idle_status()
+    stale.stale = True
+    clear = _idle_status()
+    watcher, printer, *_ = await _make_watcher(printer_status=error, dispatcher=dispatcher)
+    printer.status = AsyncMock(side_effect=[error, stale, clear])
+    await watcher.tick()
+    await watcher.tick()
+    dispatcher.dispatch_error_cleared.assert_not_called()
+    await watcher.tick()
+    dispatcher.dispatch_error_cleared.assert_called_once()
+
+
+async def test_short_queued_error_gets_clear_on_next_fresh_status():
+    dispatcher = _make_dispatcher()
+    watcher, printer, *_ = await _make_watcher(printer_status=_idle_status(), dispatcher=dispatcher)
+    printer.drain_exception_events = MagicMock(side_effect=[{1265}, set()])
+    await watcher.tick()
+    dispatcher.dispatch_error_cleared.assert_not_called()
+    await watcher.tick()
+    dispatcher.dispatch_error_cleared.assert_called_once()
+
+
+async def test_recovery_card_keeps_updating_while_idle_without_repeating_notice():
+    dispatcher = _make_dispatcher()
+    error = _idle_status()
+    error.exception_codes = [1265]
+    watcher, printer, *_ = await _make_watcher(printer_status=error, dispatcher=dispatcher)
+    await watcher.tick()
+    printer.status = AsyncMock(return_value=_idle_status())
+    await watcher.tick()
+    dispatcher.dispatch_error_cleared.assert_called_once()
+    dispatcher.reset_print_progress.reset_mock()
+    watcher._last_progress_status_time = time.monotonic() - 61
+    await watcher.tick()
+    dispatcher.dispatch_error_cleared.assert_called_once()
+    dispatcher.reset_print_progress.assert_not_called()
+    dispatcher.dispatch_print_progress.assert_called_once()
+    assert not dispatcher.dispatch_print_progress.call_args.kwargs.get('new_card', False)
+    await watcher.tick()
+    dispatcher.dispatch_print_progress.assert_called_once()

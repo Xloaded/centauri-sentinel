@@ -9,7 +9,7 @@ EXCEPTION_NAMES: dict[int, str] = {
     106: "Bed Temp Sensor Shorted",
     107: "Toolhead Overheating Protection",
     108: "Bed Overheating Protection",
-    109: "Filament Runout",
+    109: "Air Filter Replacement Reminder",
     205: "Chamber Temp Sensor Disconnected",
     206: "Chamber Temp Sensor Shorted",
     304: "Z Homing Failed",
@@ -21,7 +21,7 @@ EXCEPTION_NAMES: dict[int, str] = {
     704: "Leveling Failed",
     705: "Auxiliary Fan Error",
     706: "Case Fan Error",
-    707: "Toolhead Cover Fan Detached",
+    707: "Toolhead Front Cover Detached",
     801: "Mainboard-Extruder Communication Error",
     802: "Leveling Sensor Controller Communication Error",
     803: "Critical System Error",
@@ -53,9 +53,14 @@ EXCEPTION_NAMES: dict[int, str] = {
     1262: "Canvas: Cutter Exception",
     1263: "Canvas: Filament Tangling",
     1264: "External Filament Blockage",
+    1265: "Toolhead Filament Detection Failed — Possible Jam",
+    1266: "Abnormal Toolhead Filament Sensor Trigger",
+    1267: "Abnormal Toolhead Filament Sensor Trigger",
     1300: "Print File Unavailable",
     1301: "Spaghetti Detected",
     1302: "Print Defect Detected",
+    2003: "Cloud Initialization Data Retrieval Failed",
+    2002: "Cloud Access Failed",
 }
 
 

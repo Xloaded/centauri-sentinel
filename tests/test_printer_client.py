@@ -1576,3 +1576,34 @@ async def test_completed_state_survives_next_idle_status() -> None:
     assert first.print_state == "complete"
     assert first.printing is False
     assert second.print_state != "completed"
+
+
+def test_transient_exception_survives_clear_and_unrelated_packets():
+    client = PrinterClient(_SETTINGS)
+    client._record_print_status({"machine_status": {"exception_status": [1211]}})
+    client._record_print_status({"extruder": {"filament_detected": 0}})
+    client._record_print_status({"machine_status": {"exception_status": []}})
+    assert client.drain_exception_events() == {1211}
+    assert client.drain_exception_events() == set()
+
+
+def test_exception_events_deduplicate_and_allow_recurrence():
+    client = PrinterClient(_SETTINGS)
+    packet = {"machine_status": {"exception_status": [1263]}}
+    client._record_print_status(packet)
+    client._record_print_status(packet)
+    assert client.drain_exception_events() == {1263}
+    client._record_print_status(packet)
+    assert client.drain_exception_events() == set()
+    client._record_print_status({"machine_status": {"exception_status": []}})
+    client._record_print_status(packet)
+    assert client.drain_exception_events() == {1263}
+
+
+async def test_exception_events_expire_and_clear_on_connection_close():
+    client = PrinterClient(_SETTINGS)
+    client._pending_exception_events = [(time.monotonic() - 121, 1211)]
+    assert client.drain_exception_events() == set()
+    client._record_print_status({"machine_status": {"exception_status": [109]}})
+    await client.close()
+    assert client.drain_exception_events() == set()
