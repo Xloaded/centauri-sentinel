@@ -1,4 +1,5 @@
 """CC2 FW02 replay with the production watcher, SQLite and mock peripherals."""
+
 import pytest
 
 from sentinel.printer.client import _parse_status
@@ -7,19 +8,41 @@ from tests.test_watcher import _make_watcher, cleanup_resources  # noqa: F401
 
 
 def sample(state, machine=1, sub=0, elapsed=1686, remaining=0):
-    return _parse_status({"method": 1002, "result": {
-        "print_status": {"state": state, "enable": True, "print_duration": elapsed,
-                         "remaining_time_sec": remaining, "current_layer": 120,
-                         "filename": "same.gcode"},
-        "machine_status": {"status": machine, "sub_status": sub, "progress": 99},
-        "extruder": {}, "heater_bed": {}, "external_device": {},
-    }})
+    return _parse_status(
+        {
+            "method": 1002,
+            "result": {
+                "print_status": {
+                    "state": state,
+                    "enable": True,
+                    "print_duration": elapsed,
+                    "remaining_time_sec": remaining,
+                    "current_layer": 120,
+                    "filename": "same.gcode",
+                },
+                "machine_status": {"status": machine, "sub_status": sub, "progress": 99},
+                "extruder": {},
+                "heater_bed": {},
+                "external_device": {},
+            },
+        }
+    )
 
 
-@pytest.mark.parametrize("end,sub", [
-    ("printing", 2077), ("completed", 0), ("complete", 0), ("cancelled", 0),
-    ("canceled", 0), ("stopped", 0), ("error", 0), ("idle", 0), ("", 0),
-])
+@pytest.mark.parametrize(
+    "end,sub",
+    [
+        ("printing", 2077),
+        ("completed", 0),
+        ("complete", 0),
+        ("cancelled", 0),
+        ("canceled", 0),
+        ("stopped", 0),
+        ("error", 0),
+        ("idle", 0),
+        ("", 0),
+    ],
+)
 async def test_stop_idle_then_same_file_restart(end, sub):
     watcher, printer, _, ml, db = await _make_watcher()
     await db.set_setting("detection_enabled", "true")

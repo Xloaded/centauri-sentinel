@@ -433,68 +433,78 @@ class WatcherLoop:
                 printer_status.printing
                 and self._alerted_new_print
                 and bool(printer_status.filename)
-                and (self._resume_progress_pending or getattr(printer_status, "total_layers", 0) > 0)
+                and (
+                    self._resume_progress_pending or getattr(printer_status, "total_layers", 0) > 0
+                )
                 and self.state
                 in (
                     WatcherState.WARMUP,
                     WatcherState.ARMED,
                     WatcherState.CAMERA_OFFLINE,
                 )
-                and (self._resume_progress_pending or now_mono - self._last_resume_time >= resume_cooldown_s)
+                and (
+                    self._resume_progress_pending
+                    or now_mono - self._last_resume_time >= resume_cooldown_s
+                )
             )
 
-            if progress_status_allowed:
-                if recovery_pending or self._resume_progress_pending or now_mono - self._last_progress_status_time >= 60:
-                    progress_jpeg = await self._safe_grab_jpeg()
+            if progress_status_allowed and (
+                recovery_pending
+                or self._resume_progress_pending
+                or now_mono - self._last_progress_status_time >= 60
+            ):
+                progress_jpeg = await self._safe_grab_jpeg()
 
-                    detection_enabled = await self._db.get_setting(
-                        "detection_enabled",
-                        "true",
+                detection_enabled = await self._db.get_setting(
+                    "detection_enabled",
+                    "true",
+                )
+
+                last_detection = None
+                if self.last_ml_observation is not None:
+                    last_detection = {
+                        "score": self.last_ml_observation.score,
+                        "ts_utc": self.last_ml_observation.ts.isoformat(),
+                    }
+
+                try:
+                    snooze_until = float(await self._db.get_setting("snooze_until_utc", "0") or "0")
+                except (TypeError, ValueError):
+                    snooze_until = 0.0
+                progress_caption = format_status_caption(
+                    printer_status,
+                    watcher_state=self.state.name,
+                    detection_enabled=(detection_enabled == "true"),
+                    last_detection=last_detection,
+                    snooze_until=snooze_until,
+                )
+
+                if recovery_pending:
+                    self._recovery_status_active = True
+                    lines = ["✅ Printer Error Cleared — reported by printer."]
+                    lines.extend(
+                        f"✅ {exception_name(code)} ({code})"
+                        for code in sorted(self._cleared_exception_codes)
                     )
-
-                    last_detection = None
-                    if self.last_ml_observation is not None:
-                        last_detection = {
-                            "score": self.last_ml_observation.score,
-                            "ts_utc": self.last_ml_observation.ts.isoformat(),
-                        }
-
-                    try:
-                        snooze_until = float(
-                            await self._db.get_setting("snooze_until_utc", "0") or "0"
-                        )
-                    except (TypeError, ValueError):
-                        snooze_until = 0.0
-                    progress_caption = format_status_caption(
+                    self._dispatcher.dispatch_error_cleared(
+                        "\n".join(lines),
                         printer_status,
-                        watcher_state=self.state.name,
-                        detection_enabled=(detection_enabled == "true"),
-                        last_detection=last_detection,
-                        snooze_until=snooze_until,
+                        jpeg=progress_jpeg,
+                        caption=progress_caption,
                     )
-
-                    if recovery_pending:
-                        self._recovery_status_active = True
-                        lines = ["✅ Printer Error Cleared — reported by printer."]
-                        lines.extend(
-                            f"✅ {exception_name(code)} ({code})"
-                            for code in sorted(self._cleared_exception_codes)
-                        )
-                        self._dispatcher.dispatch_error_cleared(
-                            "\n".join(lines), printer_status,
-                            jpeg=progress_jpeg, caption=progress_caption,
-                        )
-                        self._cleared_exception_codes.clear()
-                    else:
-                        extra = {"force": True, "new_card": True} if self._resume_progress_pending else {}
-                        self._dispatcher.dispatch_print_progress(
-                            printer_status,
-                            jpeg=progress_jpeg,
-                            caption=progress_caption,
-                            **extra,
-                        )
-                    self._resume_progress_pending = False
-                    self._last_progress_status_time = now_mono
+                    self._cleared_exception_codes.clear()
+                else:
+                    extra = (
+                        {"force": True, "new_card": True} if self._resume_progress_pending else {}
+                    )
+                    self._dispatcher.dispatch_print_progress(
+                        printer_status,
+                        jpeg=progress_jpeg,
+                        caption=progress_caption,
+                        **extra,
+                    )
+                self._resume_progress_pending = False
+                self._last_progress_status_time = now_mono
 
             self.last_printer_status = copy.copy(printer_status)
 
@@ -520,7 +530,12 @@ class WatcherLoop:
     async def _update_state(self, status: PrinterStatus) -> None:
         self.resume_control.observe(status)
         op = self.resume_control.operation
-        if op is not None and op.result.done() and op.result.result() and not op.confirmation_dispatched:
+        if (
+            op is not None
+            and op.result.done()
+            and op.result.result()
+            and not op.confirmation_dispatched
+        ):
             op.confirmation_dispatched = True
             self._resume_progress_pending = True
             self._dispatcher.dispatch_resume_confirmed(
@@ -738,9 +753,7 @@ class WatcherLoop:
             and self._paused_since is not None
         ):
             pause_age = (datetime.now(tz=UTC) - self._paused_since).total_seconds()
-            received_after_pause = (
-                status.received_at_monotonic > time.monotonic() - pause_age
-            )
+            received_after_pause = status.received_at_monotonic > time.monotonic() - pause_age
             if pause_age > 5.0 and received_after_pause and not self.resume_control.covers(status):
                 self._resume_progress_pending = True
                 self._dispatcher.dispatch_resume_confirmed(

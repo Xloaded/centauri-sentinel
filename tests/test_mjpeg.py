@@ -675,5 +675,8 @@ async def test_explicit_camera_url_overrides_printer_endpoint() -> None:
 async def test_empty_camera_url_preserves_default_endpoint() -> None:
     settings = Settings(printer_ip="127.0.0.1", camera_url="")
     camera = MjpegGrabber(settings)
-    assert camera._url == f"http://127.0.0.1:{settings.printer_mjpeg_port}{settings.printer_mjpeg_path}"
+    assert (
+        camera._url
+        == f"http://127.0.0.1:{settings.printer_mjpeg_port}{settings.printer_mjpeg_path}"
+    )
     await camera.close()

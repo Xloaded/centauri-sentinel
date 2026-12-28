@@ -13,6 +13,8 @@ from telegram.error import NetworkError
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 
+    from sentinel.printer.types import PrinterStatus
+
 logger = logging.getLogger(__name__)
 
 
@@ -170,14 +172,16 @@ class NotificationDispatcher:
             done = asyncio.Event()
             self._resume_delivery_done[id(notifier)] = done
 
-            async def _deliver(n: Notifier = notifier, event: asyncio.Event = done,
-                               channel: str = channel_name) -> None:
+            async def _deliver(
+                n: Notifier = notifier, event: asyncio.Event = done, channel: str = channel_name
+            ) -> None:
                 async def _call() -> None:
                     send_resume = getattr(n, "send_resume_confirmed", None)
                     if send_resume is not None:
                         await send_resume(text, origin_chat_ids)
                     else:
                         await n.send_text(text)
+
                 try:
                     await self._with_retry(_call, channel)
                 finally:
@@ -186,7 +190,12 @@ class NotificationDispatcher:
             self._fire_and_forget(_deliver())
 
     def dispatch_error_cleared(
-        self, text: str, status: Any, *, jpeg: bytes | None = None, caption: str | None = None,
+        self,
+        text: str,
+        status: Any,
+        *,
+        jpeg: bytes | None = None,
+        caption: str | None = None,
     ) -> None:
         """Send the recovery notice, then a new live card, to every destination."""
         for notifier in self._notifiers:
@@ -194,7 +203,8 @@ class NotificationDispatcher:
             prior_resume = self._resume_delivery_done.get(id(notifier))
 
             async def _deliver(
-                n: Notifier = notifier, channel: str = channel_name,
+                n: Notifier = notifier,
+                channel: str = channel_name,
                 prior: asyncio.Event | None = prior_resume,
             ) -> None:
                 if prior is not None:
@@ -210,7 +220,11 @@ class NotificationDispatcher:
                 send_progress = getattr(n, "send_print_progress", None)
                 if send_progress is not None:
                     await send_progress(
-                        status, jpeg=jpeg, caption=caption, force=True, new_card=True,
+                        status,
+                        jpeg=jpeg,
+                        caption=caption,
+                        force=True,
+                        new_card=True,
                     )
 
             self._fire_and_forget(_deliver())
@@ -226,7 +240,7 @@ class NotificationDispatcher:
 
     def dispatch_print_progress(
         self,
-        status,
+        status: PrinterStatus,
         *,
         jpeg: bytes | None = None,
         caption: str | None = None,
@@ -251,7 +265,10 @@ class NotificationDispatcher:
                         except TimeoutError:
                             logger.warning("Resume confirmation timed out; sending live card")
                     await send(
-                        status, jpeg=jpeg, caption=caption, force=force,
+                        status,
+                        jpeg=jpeg,
+                        caption=caption,
+                        force=force,
                         **({"new_card": True} if new_card else {}),
                     )
 

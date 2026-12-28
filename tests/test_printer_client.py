@@ -126,13 +126,13 @@ def _make_fw2_mqtt_cm(messages: list[dict[str, Any]]) -> Any:
         if topic.endswith("/api_register"):
             sn = topic.split("/")[1]
             request_id = payload["request_id"]
-            registration = _make_message({
-                "client_id": payload["client_id"],
-                "error": "ok",
-            })
-            registration.topic = (
-                f"elegoo/{sn}/{request_id}/register_response"
+            registration = _make_message(
+                {
+                    "client_id": payload["client_id"],
+                    "error": "ok",
+                }
             )
+            registration.topic = f"elegoo/{sn}/{request_id}/register_response"
             queue.append(registration)
 
             for message in messages[1:]:
@@ -1155,13 +1155,13 @@ async def test_listen_loop_skips_malformed_json_and_increments_counter() -> None
         payload = json.loads(payload_str)
         if topic.endswith("/api_register"):
             request_id = payload["request_id"]
-            msg_registration = _make_message({
-                "client_id": payload["client_id"],
-                "error": "ok",
-            })
-            msg_registration.topic = (
-                f"elegoo/serial1/{request_id}/register_response"
+            msg_registration = _make_message(
+                {
+                    "client_id": payload["client_id"],
+                    "error": "ok",
+                }
             )
+            msg_registration.topic = f"elegoo/serial1/{request_id}/register_response"
             queue.extend([msg_registration, msg_malformed, msg_valid])
 
     client_mock.publish = AsyncMock(side_effect=_publish)
@@ -1470,10 +1470,12 @@ def test_command_ack_timeout_matches_reference_implementation() -> None:
 def test_parse_status_carbon2_exception_status() -> None:
     payload = _modern_payload(
         "idle",
-        extra_result={"machine_status": {
-            "progress": 0.0,
-            "exception_status": [1242],
-        }},
+        extra_result={
+            "machine_status": {
+                "progress": 0.0,
+                "exception_status": [1242],
+            }
+        },
     )
     status = _parse_status(payload)
     assert status.exception_codes == [1242]
@@ -1482,10 +1484,12 @@ def test_parse_status_carbon2_exception_status() -> None:
 def test_parse_status_carbon2_multiple_exceptions() -> None:
     payload = _modern_payload(
         "idle",
-        extra_result={"machine_status": {
-            "progress": 0.0,
-            "exception_status": [1242, 1211],
-        }},
+        extra_result={
+            "machine_status": {
+                "progress": 0.0,
+                "exception_status": [1242, 1211],
+            }
+        },
     )
     status = _parse_status(payload)
     assert status.exception_codes == [1242, 1211]
@@ -1494,10 +1498,12 @@ def test_parse_status_carbon2_multiple_exceptions() -> None:
 def test_parse_status_carbon2_exception_status_cleared() -> None:
     payload = _modern_payload(
         "idle",
-        extra_result={"machine_status": {
-            "progress": 0.0,
-            "exception_status": [],
-        }},
+        extra_result={
+            "machine_status": {
+                "progress": 0.0,
+                "exception_status": [],
+            }
+        },
     )
     status = _parse_status(payload)
     assert status.exception_codes == []
@@ -1506,10 +1512,12 @@ def test_parse_status_carbon2_exception_status_cleared() -> None:
 def test_parse_status_carbon2_invalid_exception_code(caplog) -> None:
     payload = _modern_payload(
         "idle",
-        extra_result={"machine_status": {
-            "progress": 0.0,
-            "exception_status": [1242, "bad"],
-        }},
+        extra_result={
+            "machine_status": {
+                "progress": 0.0,
+                "exception_status": [1242, "bad"],
+            }
+        },
     )
     status = _parse_status(payload)
     assert status.exception_codes == [1242]

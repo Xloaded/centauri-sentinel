@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -13,9 +12,6 @@ from sentinel.bot.commands import BotCommandHandler
 from sentinel.config import Settings
 from sentinel.printer.errors import PauseDebouncedError
 from sentinel.watcher.state import WatcherState
-
-if TYPE_CHECKING:
-    pass
 
 # ---------------------------------------------------------------------------
 # Fixtures and helpers

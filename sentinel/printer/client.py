@@ -270,27 +270,21 @@ def _parse_status(
         if not isinstance(file_metadata, dict):
             file_metadata = {}
 
-        def _float_or_none(value):
+        def _float_or_none(value: Any) -> float | None:
             try:
                 return float(value) if value is not None else None
             except (TypeError, ValueError):
                 return None
 
-        def _int_or_none(value):
+        def _int_or_none(value: Any) -> int | None:
             try:
                 return int(value) if value is not None else None
             except (TypeError, ValueError):
                 return None
 
-        filament_used_g = _float_or_none(
-            file_metadata.get("filament_used_g")
-        )
-        file_print_time = _float_or_none(
-            file_metadata.get("print_time")
-        )
-        file_size_bytes = _int_or_none(
-            file_metadata.get("size")
-        )
+        filament_used_g = _float_or_none(file_metadata.get("filament_used_g"))
+        file_print_time = _float_or_none(file_metadata.get("print_time"))
+        file_size_bytes = _int_or_none(file_metadata.get("size"))
 
         material = None
         filament_color = None
@@ -385,8 +379,7 @@ class PrinterClient:
         """
         now = time.monotonic()
         codes = {
-            code for received, code in self._pending_exception_events
-            if now - received <= 120.0
+            code for received, code in self._pending_exception_events if now - received <= 120.0
         }
         self._pending_exception_events.clear()
         return codes
@@ -577,7 +570,6 @@ class PrinterClient:
                     timeout=_TIMEOUT_S,
                     keepalive=60,
                 ) as client:
-
                     # Listen for normal status pushes first. This also lets us
                     # discover the printer serial number without another client.
                     await client.subscribe("elegoo/+/api_status")
@@ -591,24 +583,18 @@ class PrinterClient:
                     try:
                         first_payload: dict[str, Any] = json.loads(first_message.payload)
                     except json.JSONDecodeError as exc:
-                        raise PrinterProtocolError(
-                            "Malformed initial MQTT status packet"
-                        ) from exc
+                        raise PrinterProtocolError("Malformed initial MQTT status packet") from exc
 
                     parts = str(first_message.topic).split("/")
                     if len(parts) < 2:
-                        raise PrinterProtocolError(
-                            "Could not discover printer serial number"
-                        )
+                        raise PrinterProtocolError("Could not discover printer serial number")
 
                     self._serial_number = parts[1]
                     sn = self._serial_number
 
                     # Register THIS SAME persistent client with FW 02.x.
                     request_id = uuid.uuid4().hex
-                    register_response_topic = (
-                        f"elegoo/{sn}/{request_id}/register_response"
-                    )
+                    register_response_topic = f"elegoo/{sn}/{request_id}/register_response"
                     response_topic = f"elegoo/{sn}/{client_id}/api_response"
                     request_topic = f"elegoo/{sn}/{client_id}/api_request"
 
@@ -617,10 +603,12 @@ class PrinterClient:
 
                     await client.publish(
                         f"elegoo/{sn}/api_register",
-                        json.dumps({
-                            "client_id": client_id,
-                            "request_id": request_id,
-                        }),
+                        json.dumps(
+                            {
+                                "client_id": client_id,
+                                "request_id": request_id,
+                            }
+                        ),
                     )
 
                     registered = False
@@ -631,11 +619,7 @@ class PrinterClient:
                         isinstance(first_payload, dict)
                         and first_payload.get("method") == METHOD_STATUS_PUSH
                     ):
-                        content = (
-                            first_payload.get("result")
-                            or first_payload.get("data")
-                            or {}
-                        )
+                        content = first_payload.get("result") or first_payload.get("data") or {}
                         async with self._state_lock:
                             self._accumulated_data.setdefault("result", {})
                             self._accumulated_data.setdefault("data", {})
@@ -647,10 +631,10 @@ class PrinterClient:
 
                     async with asyncio.timeout(10.0):
                         while not registered:
-                            message = await anext(messages_iter)
+                            registration_message = await anext(messages_iter)
 
-                            if str(message.topic) == register_response_topic:
-                                response = json.loads(message.payload)
+                            if str(registration_message.topic) == register_response_topic:
+                                response = json.loads(registration_message.payload)
 
                                 if response.get("error") == "ok":
                                     registered = True
@@ -658,14 +642,13 @@ class PrinterClient:
 
                                 code = response.get("code")
                                 raise PrinterProtocolError(
-                                    f"FW2 registration rejected: "
-                                    f"code={code}, response={response}"
+                                    f"FW2 registration rejected: code={code}, response={response}"
                                 )
 
                             # Don't lose status packets while registration
                             # handshake is in progress.
                             try:
-                                payload = json.loads(message.payload)
+                                payload = json.loads(registration_message.payload)
                             except json.JSONDecodeError:
                                 continue
 
@@ -673,38 +656,29 @@ class PrinterClient:
                                 isinstance(payload, dict)
                                 and payload.get("method") == METHOD_STATUS_PUSH
                             ):
-                                content = (
-                                    payload.get("result")
-                                    or payload.get("data")
-                                    or {}
-                                )
+                                content = payload.get("result") or payload.get("data") or {}
                                 async with self._state_lock:
                                     self._accumulated_data.setdefault("result", {})
                                     self._accumulated_data.setdefault("data", {})
                                     self._accumulated_data["method"] = METHOD_STATUS_PUSH
-                                    _deep_merge(
-                                        self._accumulated_data["result"], content
-                                    )
-                                    _deep_merge(
-                                        self._accumulated_data["data"], content
-                                    )
+                                    _deep_merge(self._accumulated_data["result"], content)
+                                    _deep_merge(self._accumulated_data["data"], content)
                                     self._record_print_status(content)
                                     self._last_update_time = time.monotonic()
 
-                    logger.info(
-                        "FW2 persistent MQTT client registered; "
-                        "GET_STATUS polling enabled"
-                    )
+                    logger.info("FW2 persistent MQTT client registered; GET_STATUS polling enabled")
 
                     # Send first 1002 immediately.
                     command_id = self._next_request_id()
                     await client.publish(
                         request_topic,
-                        json.dumps({
-                            "id": command_id,
-                            "method": 1002,
-                            "params": {},
-                        }),
+                        json.dumps(
+                            {
+                                "id": command_id,
+                                "method": 1002,
+                                "params": {},
+                            }
+                        ),
                     )
 
                     last_poll = time.monotonic()
@@ -718,11 +692,9 @@ class PrinterClient:
                         # are no delta pushes.
                         try:
                             async with asyncio.timeout(1.0):
-                                message = await anext(messages_iter)
+                                message: aiomqtt.Message | None = await anext(messages_iter)
                         except StopAsyncIteration:
-                            raise PrinterProtocolError(
-                                "MQTT status stream ended"
-                            )
+                            raise PrinterProtocolError("MQTT status stream ended") from None
                         except TimeoutError:
                             message = None
 
@@ -732,11 +704,13 @@ class PrinterClient:
                             command_id = self._next_request_id()
                             await client.publish(
                                 request_topic,
-                                json.dumps({
-                                    "id": command_id,
-                                    "method": 1002,
-                                    "params": {},
-                                }),
+                                json.dumps(
+                                    {
+                                        "id": command_id,
+                                        "method": 1002,
+                                        "params": {},
+                                    }
+                                ),
                             )
                             last_poll = now
 
@@ -752,8 +726,7 @@ class PrinterClient:
                         # appears. 1046 supplies metadata missing from 1002.
                         async with self._state_lock:
                             active_filename = (
-                                self._accumulated_data
-                                .get("result", {})
+                                self._accumulated_data.get("result", {})
                                 .get("print_status", {})
                                 .get("filename")
                             )
@@ -766,14 +739,16 @@ class PrinterClient:
                             command_id = self._next_request_id()
                             await client.publish(
                                 request_topic,
-                                json.dumps({
-                                    "id": command_id,
-                                    "method": 1046,
-                                    "params": {
-                                        "storage_media": "local",
-                                        "filename": active_filename,
-                                    },
-                                }),
+                                json.dumps(
+                                    {
+                                        "id": command_id,
+                                        "method": 1046,
+                                        "params": {
+                                            "storage_media": "local",
+                                            "filename": active_filename,
+                                        },
+                                    }
+                                ),
                             )
                             metadata_pending = active_filename
                             logger.info(
@@ -785,11 +760,9 @@ class PrinterClient:
                             continue
 
                         try:
-                            payload: dict[str, Any] = json.loads(message.payload)
+                            payload = json.loads(message.payload)
                         except json.JSONDecodeError as exc:
-                            logger.warning(
-                                "Skipping malformed MQTT message: %s", exc
-                            )
+                            logger.warning("Skipping malformed MQTT message: %s", exc)
                             self.malformed_messages_count += 1
                             continue
 
@@ -800,11 +773,7 @@ class PrinterClient:
                             method = payload.get("method")
 
                             if method == 1002:
-                                content = (
-                                    payload.get("result")
-                                    or payload.get("data")
-                                    or {}
-                                )
+                                content = payload.get("result") or payload.get("data") or {}
 
                                 if isinstance(content, dict):
                                     machine = content.get("machine_status", {})
@@ -821,9 +790,9 @@ class PrinterClient:
                                             and machine.get("sub_status") == 0
                                             and "print_status" in content
                                         ):
-                                            self._accumulated_data.setdefault(
-                                                "result", {}
-                                            )["print_status"] = {}
+                                            self._accumulated_data.setdefault("result", {})[
+                                                "print_status"
+                                            ] = {}
                                         if (
                                             state in {"complete", "completed"}
                                             or machine.get("sub_status") == 2077
@@ -832,19 +801,11 @@ class PrinterClient:
                                                 "method": 1002,
                                                 "result": content,
                                             }
-                                            self._terminal_status = _parse_status(
-                                                terminal_payload
-                                            )
+                                            self._terminal_status = _parse_status(terminal_payload)
 
-                                        self._accumulated_data.setdefault(
-                                            "result", {}
-                                        )
-                                        self._accumulated_data.setdefault(
-                                            "data", {}
-                                        )
-                                        self._accumulated_data["method"] = (
-                                            METHOD_STATUS_PUSH
-                                        )
+                                        self._accumulated_data.setdefault("result", {})
+                                        self._accumulated_data.setdefault("data", {})
+                                        self._accumulated_data["method"] = METHOD_STATUS_PUSH
 
                                         _deep_merge(
                                             self._accumulated_data["result"],
@@ -856,16 +817,10 @@ class PrinterClient:
                                         )
 
                                         self._record_print_status(content)
-                                        self._last_update_time = (
-                                            time.monotonic()
-                                        )
+                                        self._last_update_time = time.monotonic()
 
                             elif method == 1046:
-                                detail = (
-                                    payload.get("result")
-                                    or payload.get("data")
-                                    or {}
-                                )
+                                detail = payload.get("result") or payload.get("data") or {}
 
                                 if isinstance(detail, dict):
                                     detail_filename = (
@@ -893,29 +848,27 @@ class PrinterClient:
                                         total_layers = 0
 
                                     async with self._state_lock:
-                                        result = self._accumulated_data.setdefault(
-                                            "result", {}
-                                        )
+                                        result = self._accumulated_data.setdefault("result", {})
 
                                         if detail_filename and total_layers > 0:
-                                            file_list = result.setdefault(
-                                                "file_list", []
-                                            )
+                                            file_list = result.setdefault("file_list", [])
 
                                             existing = next(
                                                 (
-                                                    item for item in file_list
-                                                    if item.get("filename")
-                                                    == detail_filename
+                                                    item
+                                                    for item in file_list
+                                                    if item.get("filename") == detail_filename
                                                 ),
                                                 None,
                                             )
 
                                             if existing is None:
-                                                file_list.append({
-                                                    "filename": detail_filename,
-                                                    "layer": total_layers,
-                                                })
+                                                file_list.append(
+                                                    {
+                                                        "filename": detail_filename,
+                                                        "layer": total_layers,
+                                                    }
+                                                )
                                             else:
                                                 existing["layer"] = total_layers
 
@@ -926,21 +879,13 @@ class PrinterClient:
                                         # accumulated status for _parse_status().
                                         result["file_metadata"] = {
                                             "filename": detail_filename,
-                                            "filament_used_g": detail.get(
-                                                "total_filament_used"
-                                            ),
-                                            "print_time": detail.get(
-                                                "print_time"
-                                            ),
+                                            "filament_used_g": detail.get("total_filament_used"),
+                                            "print_time": detail.get("print_time"),
                                             "size": detail.get("size"),
-                                            "color_map": detail.get(
-                                                "color_map", []
-                                            ),
+                                            "color_map": detail.get("color_map", []),
                                         }
 
-                                        self._last_update_time = (
-                                            time.monotonic()
-                                        )
+                                        self._last_update_time = time.monotonic()
 
                                     metadata_filename = detail_filename
                                     metadata_pending = None
@@ -960,19 +905,11 @@ class PrinterClient:
 
                         # Normal 6000 delta status push.
                         if payload.get("method") == METHOD_STATUS_PUSH:
-                            content = (
-                                payload.get("result")
-                                or payload.get("data")
-                                or {}
-                            )
+                            content = payload.get("result") or payload.get("data") or {}
 
                             async with self._state_lock:
-                                new_print_state = (
-                                    content.get("print_status", {}).get("state")
-                                )
-                                sub_status = (
-                                    content.get("machine_status", {}).get("sub_status")
-                                )
+                                new_print_state = content.get("print_status", {}).get("state")
+                                sub_status = content.get("machine_status", {}).get("sub_status")
 
                                 # FW02 completion may exist only briefly in the
                                 # live 6000 MQTT push and be gone before the next
@@ -992,18 +929,13 @@ class PrinterClient:
 
                                 if new_print_state is not None:
                                     prev_print_state = (
-                                        self._accumulated_data
-                                        .get("result", {})
+                                        self._accumulated_data.get("result", {})
                                         .get("print_status", {})
                                         .get("state")
                                     )
 
-                                    was_active = prev_print_state in (
-                                        "printing", "paused"
-                                    )
-                                    now_active = new_print_state in (
-                                        "printing", "paused"
-                                    )
+                                    was_active = prev_print_state in ("printing", "paused")
+                                    now_active = new_print_state in ("printing", "paused")
 
                                     if was_active and not now_active:
                                         self._accumulated_data["result"] = {}
@@ -1011,16 +943,10 @@ class PrinterClient:
 
                                 self._accumulated_data.setdefault("result", {})
                                 self._accumulated_data.setdefault("data", {})
-                                self._accumulated_data["method"] = (
-                                    METHOD_STATUS_PUSH
-                                )
+                                self._accumulated_data["method"] = METHOD_STATUS_PUSH
 
-                                _deep_merge(
-                                    self._accumulated_data["result"], content
-                                )
-                                _deep_merge(
-                                    self._accumulated_data["data"], content
-                                )
+                                _deep_merge(self._accumulated_data["result"], content)
+                                _deep_merge(self._accumulated_data["data"], content)
 
                                 for k, v in payload.items():
                                     if k not in ("result", "data"):
@@ -1043,18 +969,12 @@ class PrinterClient:
             ) as exc:
                 code = getattr(exc, "rc", None)
 
-                if (
-                    isinstance(exc, aiomqtt.MqttCodeError)
-                    and code in (4, 5)
-                ):
-                    logger.critical(
-                        "MQTT permanent authentication failure: %s", exc
-                    )
+                if isinstance(exc, aiomqtt.MqttCodeError) and code in (4, 5):
+                    logger.critical("MQTT permanent authentication failure: %s", exc)
                     raise
 
                 logger.warning(
-                    "Printer MQTT status connection failed: %s. "
-                    "Reconnecting...",
+                    "Printer MQTT status connection failed: %s. Reconnecting...",
                     exc,
                 )
 

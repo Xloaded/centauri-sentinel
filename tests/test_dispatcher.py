@@ -296,30 +296,30 @@ async def test_resume_live_card_waits_for_confirmation_delivery():
     async def confirmation(*args):
         entered.set()
         await release.wait()
-        events.append('resume')
+        events.append("resume")
 
     async def progress(*args, **kwargs):
-        events.append('card')
+        events.append("card")
 
     notifier.send_resume_confirmed = AsyncMock(side_effect=confirmation)
     notifier.send_print_progress = AsyncMock(side_effect=progress)
     dispatcher = NotificationDispatcher([notifier])
-    dispatcher.dispatch_resume_confirmed('resumed', frozenset())
+    dispatcher.dispatch_resume_confirmed("resumed", frozenset())
     dispatcher.dispatch_print_progress(MagicMock(), force=True, new_card=True)
     await asyncio.wait_for(entered.wait(), 1)
     await asyncio.sleep(0)
     assert events == []
     release.set()
     await asyncio.gather(*list(dispatcher._tasks))
-    assert events == ['resume', 'card']
+    assert events == ["resume", "card"]
 
 
 async def test_failed_resume_notice_does_not_block_live_card():
     notifier = MagicMock()
-    notifier.send_resume_confirmed = AsyncMock(side_effect=ValueError('permanent failure'))
+    notifier.send_resume_confirmed = AsyncMock(side_effect=ValueError("permanent failure"))
     notifier.send_print_progress = AsyncMock()
     dispatcher = NotificationDispatcher([notifier])
-    dispatcher.dispatch_resume_confirmed('resumed', frozenset())
+    dispatcher.dispatch_resume_confirmed("resumed", frozenset())
     dispatcher.dispatch_print_progress(MagicMock(), force=True, new_card=True)
     await asyncio.gather(*list(dispatcher._tasks))
     notifier.send_print_progress.assert_awaited_once()
@@ -328,23 +328,23 @@ async def test_failed_resume_notice_does_not_block_live_card():
 async def test_error_clear_is_delivered_before_new_status_to_each_channel():
     events = []
     notifiers = []
-    for channel in ['direct', 'group']:
-        notifier = MagicMock(spec=['send_text', 'send_print_progress'])
+    for channel in ["direct", "group"]:
+        notifier = MagicMock(spec=["send_text", "send_print_progress"])
 
         async def notice(*args, ch=channel):
             await asyncio.sleep(0.01)
-            events.append((ch, 'cleared'))
+            events.append((ch, "cleared"))
 
         async def progress(*args, ch=channel, **kwargs):
-            assert kwargs['force'] is True
-            assert kwargs['new_card'] is True
-            events.append((ch, 'card'))
+            assert kwargs["force"] is True
+            assert kwargs["new_card"] is True
+            events.append((ch, "card"))
 
         notifier.send_text = AsyncMock(side_effect=notice)
         notifier.send_print_progress = AsyncMock(side_effect=progress)
         notifiers.append(notifier)
     dispatcher = NotificationDispatcher(notifiers)
-    dispatcher.dispatch_error_cleared('cleared', MagicMock(), caption='status')
+    dispatcher.dispatch_error_cleared("cleared", MagicMock(), caption="status")
     await asyncio.gather(*list(dispatcher._tasks))
-    for channel in ['direct', 'group']:
-        assert [kind for ch, kind in events if ch == channel] == ['cleared', 'card']
+    for channel in ["direct", "group"]:
+        assert [kind for ch, kind in events if ch == channel] == ["cleared", "card"]
