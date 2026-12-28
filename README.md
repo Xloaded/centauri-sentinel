@@ -8,6 +8,12 @@
 > Based on the original [LegalMarc/centauri-sentinel](https://github.com/LegalMarc/centauri-sentinel).
 > Original authorship and licensing are preserved.
 
+### CC2 firmware 02.x print monitoring
+
+Detection waits for the configured warmup on each new job, even when the file name is reused. Pausing suspends analysis. Completion or cancellation returns the watcher to idle even if firmware retains the final layer or enable flag. A running ML service may still answer health probes while idle.
+
+Telegram reports cleared printer errors separately from those still active. A partial status update alone cannot confirm recovery. Check the printer before resuming a job.
+
 **Centauri Sentinel** is a self-hosted monitoring, failure-detection and notification system for the **ELEGOO Centauri Carbon 2 (CC2)** 3D printer.
 
 This community fork adds **firmware 02.x support**, **Telegram live print progress**, camera snapshots, native printer error alerts, and remote printer monitoring while preserving the original Centauri Sentinel functionality.

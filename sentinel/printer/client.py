@@ -197,24 +197,26 @@ def _parse_status(
         if missing_fields:
             logger.warning("Missing key fields in modern MQTT payload: %s", missing_fields)
 
+        # Adapted from LegalMarc/centauri-sentinel c77cb476, _print_state_of.
+        # FW02 can keep enable=True, elapsed time and the final layer while idle.
+        # Preserve our brief completion signal even if the state still says printing.
         print_state = print_status.get("state")
-
-        # Centauri Carbon 2 firmware 02.x reports print completion through
-        # machine_status.sub_status. Final progress may remain at 99%.
         if machine_status.get("sub_status") == 2077:
             print_state = "completed"
-
-        if not print_state:
-            _duration = float(print_status.get("print_duration", 0) or 0)
-            _remaining = float(print_status.get("remaining_time_sec", 0) or 0)
-            _layer = int(print_status.get("current_layer", 0) or 0)
-
-            if _duration > 0 and (_remaining > 0 or _layer > 0):
-                print_state = "printing"
+        elif not print_state:
+            machine_state = machine_status.get("status")
+            if print_state == "" and machine_state is not None:
+                # FW02.01 reports status 1 at rest. Other codes can occur mid-job.
+                active = machine_state not in (1, "1")
             else:
-                print_state = "idle"
+                # Incomplete snapshot: never re-arm from a retained layer alone.
+                active = (
+                    float(print_status.get("print_duration") or 0) > 0
+                    and float(print_status.get("remaining_time_sec") or 0) > 0
+                )
+            print_state = "printing" if active else "idle"
 
-        printing = print_state in ("printing", "paused") or print_status.get("enable") is True
+        printing = print_state in ("printing", "paused")
 
         elapsed_seconds = float(print_status.get("print_duration", 0.0))
         current_layer = int(print_status.get("current_layer", 0))
